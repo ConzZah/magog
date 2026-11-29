@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 
-### /// magog.sh // ConzZah // 2026-11-23 18:18 ///
+### /// magog.sh // ConzZah // 2026-11-29 00:40 ///
 
 # shellcheck disable=SC2009 # REASON: pgrep is not POSIX
 
@@ -26,9 +26,7 @@ magog_accounts_dir="${magog_base}/accounts"
 magog_accounts_txt="${magog_accounts_dir}/accounts.txt"
 game_id_list="${magog_tmp}/game_id_list.txt"
 game_id_json="${magog_tmp}/game_id.json"
-dl_path="${HOME}/Downloads"
-[ -f "${magog_tmp}/parts2dl" ] && rm -f "${magog_tmp}/parts2dl"
-touch "${magog_tmp}/parts2dl"
+dlpath="${HOME}/Downloads"
 
 
 init () {
@@ -38,7 +36,7 @@ clear_screen
 
 ## make sure '${magog_base}' and all of it's subdirs exist
 [ -d "${magog_tmp}" ] && rm -fr "${magog_tmp}"
-mkdir -p  "${magog_base}" "${magog_tmp}" "${magog_accounts_dir}" "${cdn_links_dir}" "${dl_path}"
+mkdir -p  "${magog_base}" "${magog_tmp}" "${magog_accounts_dir}" "${cdn_links_dir}"
 
 ## if $choose_game_via_args is set, continue from there
 [ -n "$choose_game_via_args" ] && choose_game_via_args
@@ -64,12 +62,17 @@ get_gog_links
 
 check_if_game_exists_in_index () {
 ## check index.txt for $game, and evac if it's not found
+
+## (failsafe) 
+## if check_if_game_exists_in_index already ran this session, don't run it again.
+[ -n "$check_if_game_exists_in_index_ran" ] && return 0
+
 ## (this will also get us the full index.txt line, we'll need it for $game_id later)
-! game="$(eval "grep -H -i \"$game~\" $index")" && \
+! game="$(eval "grep -H -i \".*$game.*~\" $index")" && \
 printf '\n%s\n\n' "--> ERROR: GAME: '$query' IS NOT IN INDEX" && exit 1
 ## if $pick_first_game is nonzero, print only the first line in $game.
 [ -n "$pick_first_game" ] && game="$(printf '%s\n' "$game"| sed -n '1 p')"
-
+check_if_game_exists_in_index_ran="1"
 return 0
 }
 
@@ -131,6 +134,7 @@ case "$chosen_game" in
 '<-- SELECT ACCOUNT')
 uid=""; user=""; index=""; acc_ln=""; query=""; game=""; chosen_game=""; view_all_games=""
 login_to_gog
+[ -z "$view_all_games" ] && gog_library_indexer
 choose_game_via_fzf
 ;;
 esac
@@ -152,6 +156,7 @@ check_if_user_chose_a_game () {
 ## checks if the user chose a game
 ## if $chosen_game is empty, then no game was chosen
 [ -z "$chosen_game" ] && printf '\n%s\n\n' "--> NO GAME CHOSEN." && exit 1
+
 ## if $chosen_game is NOT empty, assign it to $game
 [ -n "$chosen_game" ] && game="$chosen_game"
 }
@@ -180,7 +185,7 @@ game_link="$(printf '%s\n' "$game"| cut -d '~' -f 3)"
 [ -f "${cdn_links_dir}/${game_link}.txt" ] && { 
 link_already_generated="1"
 
-## check if grep can find the timestamp. (this is a failsafe).
+## check if grep can find the timestamp. (LINKS-CREATED-AT whatever-time (this is a failsafe)).
 ## if it isn't there, that means we have an incomplete file. (because it gets set at the very end)
 ! grep -q 'LINKS-CREATED-AT:.*' "${cdn_links_dir}/${game_link}.txt" && \
 rm -f "${cdn_links_dir}/${game_link}.txt" && link_already_generated=""
@@ -209,6 +214,7 @@ gparts_patches="$(printf '%s\n' "$part_list_complete"| grep -o ".*${lang}${platc
 [ -z "$gparts_basegame" ] && printf '\n%s\n\n' "--> ERROR: $gname_hr IS NOT AVAILABLE FOR: $platform" && exit 1
 
 ## tell the user to not be impatient
+[ -z "$link_already_generated" ] && \
 printf '\n%s\n\n' "--> GENERATING CDN-LINKS FOR: '$gname_hr' PLEASE WAIT.."
 
 ## get current game version
@@ -356,6 +362,7 @@ printf '%s\n%s\n' "LINKS ARE VALID FOR 12H!" "LINKS-CREATED-AT:${current_time}" 
 
 
 magog_downloader () {
+cd "${dlpath}" || exit 1
 part_types_to_download=""
 ## if $part_types has more than 1 line, ask the user which part-types they want
 ## (otherwise jump straight to downloading)
@@ -383,6 +390,18 @@ grep -E "$part_types_to_download" "${magog_tmp}/parts2dl" > "${magog_tmp}/sort_p
 mv "${magog_tmp}/sort_parts2dl" "${magog_tmp}/parts2dl"
 }
 
+## tell the user how much space the parts take & wait for confirmation
+## compute how much space the selected parts take
+part_size_current="$(cut -d '~' -f 2 < "${magog_tmp}/parts2dl"| tr '\n' '+'| sed 's#+$##')"
+part_size_current="$((part_size_current))"
+
+## ask the user if they have enough disk space to download the parts they have chosen
+confirm_download="$(printf '%s\n%s\n' "DOWNLOAD $gname_hr" "EXIT MAGOG" | fzf --header "CONFIRM DOWNLOAD OF: $gname_hr ${part_size_current}MB")"
+case $confirm_download in
+"DOWNLOAD $gname_hr") ;;
+'EXIT MAGOG'|*) printf '\n%s\n\n' "HAVE A NICE DAY :D" && exit
+esac
+
 ## prepare to download
 while read -r part; do
 part_name="$(printf '%s' "$part"| cut -d '~' -f 3)"
@@ -390,12 +409,39 @@ part_name="$(printf '%s' "$part"| cut -d '~' -f 3)"
 ## obtain the url based on the $part_name (and get rid of '\r' (carriage return))
 part="$(grep -A1 -m1 "== ${part_name}" "${cdn_links_dir}/${game_link}.txt"| grep -o 'https://.*'| tr -d '\r')"
 
+### get the filename and the md5sum of $part
+part_xml="$(curl -sL "${part}.xml"| head -n1)"
+part_fn="$(printf '%s\n' "$part_xml"| cut -d '"' -f 2)"
+part_md5="$(printf '%s\n' "$part_xml"| cut -d '"' -f 8)"
+
+## if $part_fn exists already, check the hash
+[ -f "${part_fn}" ] && printf '\n%s\n' "--> ALREADY HAVE: '${part_fn}'" && check_part_md5
+
 ## download
-cd "${dlpath}" || exit 1
-wget -nc "$part"
+[ ! -f "$part_fn" ] && {
+## retry the download until the md5sums match
+until [ "$part_md5" = "$part_md5_local" ]; do
+wget -nc "$part" 
+check_part_md5
+done
+}
+
 done < "${magog_tmp}/parts2dl"
 printf '\n%s\n\n' "--> HAVE A NICE DAY :D"
 exit
+}
+
+
+check_part_md5 () {
+## get hash of the local part
+part_md5_local=""
+printf '\n%s\n' "--> CHECKING MD5SUM OF: '${part_fn}'"
+part_md5_local="$(md5sum < "$part_fn"| cut -d ' ' -f 1)"
+
+## if the hash doesn't match, delete the file
+[ "$part_md5" != "$part_md5_local" ] && \
+printf '\n%s\n' "--> ERROR: MD5SUMS DON'T MATCH!" && rm -f "$part_fn" || \
+printf '\n%s\n' "--> MD5SUMS MATCH!"
 }
 
 
@@ -406,8 +452,8 @@ current_time="$(date '+%s')"
 
 
 check_for_stale_cdn_links () {
-## due to cdn-links only being valid for 12h,
-## and remove any that are older than 43200 seconds.
+## due to cdn-links only being valid for 24h,
+## remove any that are older than 43200 seconds (12h).
 get_current_time
 
 ## get all filenames in $cdn_links_dir
@@ -428,6 +474,7 @@ done
 
 count_index_txt_lines () {
 ## count lines of '$index'
+game_count_lines=""
 game_count_lines="$(wc -l "$index"| cut -d ' ' -f 1)"
 }
 
@@ -837,7 +884,7 @@ get_total_account_txt_lines
 unify_index
 
 ## if $game is actually a gog-link, make sure only the game name remains
-printf '%s\n' "$game"| grep -q 'https://www.gog.com/.*/game/.*' && \
+printf '%s\n' "$game"| grep -q "https://www.gog.com/.*/${game}/.*" && \
 game="$(printf '%s\n' "$game"| cut -d '/' -f 6)"
 
 ## check if $game can be found in index.txt, else evac.
@@ -880,7 +927,9 @@ case $1 in
 '--nodl'|'-nodl') shift; nodl="1" ;;
 
 ## choose a custom download path
-'--dlpath'|'-dlpath') shift; [ ! -d "$1" ] && printf '\n%s\n\n' "--> ERROR: ${1} ISN'T A VALID PATH." && exit 1
+'--dlpath'|'-dlpath') shift
+[ -z "$1" ] && printf '\n%s\n\n' "--> ERROR: '--dlpath' REQUIRES AN ARGUMENT." && exit 1
+[ ! -d "$1" ] && printf '\n%s\n\n' "--> ERROR: ${1} ISN'T A VALID PATH." && exit 1
 custom_dlpath="$1"; shift
 ;;
 
