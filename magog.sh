@@ -1,11 +1,11 @@
 #!/usr/bin/env sh
 
-### /// magog.sh // ConzZah // 2026-11-29 00:40 ///
+### /// magog.sh // ConzZah // 2026-11-30 15:01 ///
 
 # shellcheck disable=SC2009 # REASON: pgrep is not POSIX
 
 ## depcheck
-deps="sqlite3 curl wget grep sed cut fzf tr wc"
+deps="sqlite3 md5sum curl wget grep sed cut fzf tr wc"
 missing_deps=""
 for dep in $deps; do
 ! command -v "$dep" >/dev/null && missing_deps="$dep $missing_deps"
@@ -362,8 +362,9 @@ printf '%s\n%s\n' "LINKS ARE VALID FOR 12H!" "LINKS-CREATED-AT:${current_time}" 
 
 
 magog_downloader () {
-cd "${dlpath}" || exit 1
 part_types_to_download=""
+mkdir -p "${dlpath}/${gname_hr}"
+cd "${dlpath}/${gname_hr}" || exit 1
 ## if $part_types has more than 1 line, ask the user which part-types they want
 ## (otherwise jump straight to downloading)
 part_types="$(cut -d '~' -f 1 < "${magog_tmp}/parts2dl"| sort | uniq)"
@@ -396,11 +397,13 @@ part_size_current="$(cut -d '~' -f 2 < "${magog_tmp}/parts2dl"| tr '\n' '+'| sed
 part_size_current="$((part_size_current))"
 
 ## ask the user if they have enough disk space to download the parts they have chosen
-confirm_download="$(printf '%s\n%s\n' "DOWNLOAD $gname_hr" "EXIT MAGOG" | fzf --header "CONFIRM DOWNLOAD OF: $gname_hr ${part_size_current}MB")"
+[ -z "$yes" ] && {
+confirm_download="$(printf '%s\n%s\n' "DOWNLOAD $gname_hr" "EXIT MAGOG" | fzf --header "CONFIRM DOWNLOAD OF: $gname_hr (${part_size_current}MB)")"
 case $confirm_download in
 "DOWNLOAD $gname_hr") ;;
 'EXIT MAGOG'|*) printf '\n%s\n\n' "HAVE A NICE DAY :D" && exit
 esac
+}
 
 ## prepare to download
 while read -r part; do
@@ -448,6 +451,7 @@ printf '\n%s\n' "--> MD5SUMS MATCH!"
 get_current_time () {
 ## get current time in seconds since epoch
 current_time="$(date '+%s')"
+return 0
 }
 
 
@@ -909,7 +913,7 @@ get_gog_links
 
 ### PRE-LAUNCH ###
 ## init important variables before processing arguments
-acc_ln=""; total_acc_ln=""; game=""; game_count=""; game_count_lines=""
+manual_gog_cookie=""; acc_ln=""; total_acc_ln=""; game=""; game_count=""; game_count_lines=""; nodl=""; custom_dlpath=""; yes=""
 
 ## process arguments
 while [ "$#" -gt "0" ]; do
@@ -925,6 +929,9 @@ case $1 in
 
 ## don't download anything, just output the links and exit (see write_cdn_links for more info)
 '--nodl'|'-nodl') shift; nodl="1" ;;
+
+## don't prompt for confirmation when downloading
+'-y'|'-yes'|'--yes') shift; yes="1";;
 
 ## choose a custom download path
 '--dlpath'|'-dlpath') shift
